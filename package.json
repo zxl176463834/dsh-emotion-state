@@ -1,0 +1,55 @@
+{
+  "name": "dsh-emotion-state",
+  "version": "0.10.1",
+  "description": "给 AI Agent 的情绪引擎：十维情绪 + 亲密度轴 + 信任六档 + 十组组合 + 里程碑 + 意愿账",
+  "type": "module",
+  "main": "lib/index.js",
+  "exports": {
+    ".": "./lib/index.js",
+    "./client": "./client.js",
+    "./package.json": "./package.json",
+    "./cordis.patch.yml": "./cordis.patch.yml"
+  },
+  "files": [
+    "lib/index.js",
+    "client.js",
+    "cordis.patch.yml"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-runtime",
+        "@deepseek-ai/dsh-client-ui-settings",
+        "@deepseek-ai/dsh-client-ui-settings-plugins"
+      ]
+    }
+  },
+  "scripts": {
+    "build": "node build.mjs",
+    "check": "node check.mjs",
+    "check:panel": "node panel-check.mjs"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/zxl176463834/dsh-emotion-state.git"
+  },
+  "homepage": "https://github.com/zxl176463834/dsh-emotion-state#readme",
+  "bugs": {
+    "url": "https://github.com/zxl176463834/dsh-emotion-state/issues"
+  },
+  "license": "MIT",
+  "keywords": [
+    "deepseek-harness",
+    "dsh-plugin",
+    "emotion",
+    "mood",
+    "agent",
+    "state-machine",
+    "persona",
+    "affective-computing"
+  ]
+}
