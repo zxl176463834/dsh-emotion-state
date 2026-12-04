@@ -173,7 +173,8 @@ async function call(path, method = 'GET', body) {
   return { code: res.code, body: String(res.body || '') }
 }
 
-ok('路由都注册了（4 条）', routes.size === 4, [...routes.keys()].join(','))
+const 期望路由 = ['/mo-emotion/state', '/mo-emotion/config', '/mo-emotion/event', '/mo-emotion/promise', '/mo-emotion/sessions', '/mo-emotion/ping-target']
+ok('路由都注册了（6 条）', 期望路由.every((p) => routes.has(p)), [...routes.keys()].join(','))
 ok('没有「手动设某一根」的接口（心情只能被推、不能被设）', !routes.has('/mo-emotion/dim'))
 
 ok('没有重置接口（数值不能由外面设）', !routes.has('/mo-emotion/reset'))
@@ -205,6 +206,21 @@ ok('/event POST 200', e1.code === 200, e1.err || e1.body.slice(0, 80))
 
 const p1 = await call('/mo-emotion/promise')
 ok('/promise GET 200', p1.code === 200, p1.err)
+
+// 主动消息落点（2026-12-04）：会话清单能读、落点能存
+const ss = await call('/mo-emotion/sessions')
+ok('/sessions 200', ss.code === 200, ss.err || String(ss.code))
+let ssj = {}
+try { ssj = JSON.parse(ss.body) } catch { /* ignore */ }
+ok('/sessions 带 sessions 数组', Array.isArray(ssj.sessions), ss.body.slice(0, 80))
+ok('/sessions 带当前落点', ssj.mode === 2 && typeof ssj.sessionId === 'string', JSON.stringify({ mode: ssj.mode, sid: ssj.sessionId }))
+const pt = await call('/mo-emotion/ping-target', 'POST', { mode: 1, sessionId: 'test-session' })
+ok('/ping-target POST 200', pt.code === 200, pt.err || String(pt.code))
+let ptj = {}
+try { ptj = JSON.parse(pt.body) } catch { /* ignore */ }
+ok('/ping-target 存下了指定会话', ptj.mode === 1 && ptj.sessionId === 'test-session', pt.body.slice(0, 100))
+const pt2 = await call('/mo-emotion/ping-target', 'POST', { mode: 9 })
+ok('/ping-target 拒绝非法档位', pt2.code === 400, String(pt2.code))
 
 // ---------------------------------------------------------------------------
 console.log('')

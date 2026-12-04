@@ -149,6 +149,14 @@ hookIdx = 0; hookQueue = [fixture, '', fixture.config, '', '60']; rendered.lengt
 Panel()
 ok('没冲突时不显示警告条', !rendered.join(' | ').includes('另一套心情系统'))
 
+// 主动消息落点（2026-12-04）：三档卡片要渲染出来，专用会话没建时给提示
+fixture.grow = srv.growView(st)
+hookIdx = 0; hookQueue = [fixture, '', fixture.config, '', '60', false, { mode: 2, sessions: [], sessionId: '', ownSessionId: '' }]; rendered.length = 0
+try { Panel(); ok('主动消息卡片渲染不报错', true) } catch (e) { ok('主动消息卡片渲染不报错', false, String(e)) }
+ok('卡片有「主动消息发到哪」', rendered.join(' | ').includes('主动消息发到哪'))
+ok('专用会话没建时提示会自动新建', rendered.join(' | ').includes('下次我开口时自动新建一条'))
+ok('三个档位都在', rendered.join(' | ').includes('当前会话') && rendered.join(' | ').includes('指定会话') && rendered.join(' | ').includes('专用会话'))
+
 // 彩蛋（2026-11-17）：没达成只有一行线索，达成才揭晓；任何时候都不给「还差什么」
 fixture.love = { on: false, days: 5, trust: 20, axis: 30, milestones: 0, missing: ['信任 20/85'] }
 hookIdx = 0; hookQueue = [fixture, '', fixture.config, '', '60']; rendered.length = 0

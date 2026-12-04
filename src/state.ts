@@ -190,6 +190,7 @@ export const CFG_SCHEMA: CfgField[] = [
   fld('pingGapMin', '两次之间最短', '防连发的底线：发过没回，至少隔这么久才可能再发（再发还要求比上次更闷）', '分钟', 5, 1440, 1, '待机与叫人'),
   fld('legBoredDrop', '出门回来无聊降', '出去转一趟算找过事做了，无聊回落这么多（只顶一会儿，没完全解开）', '点', 0, 100, 1, '待机与叫人'),
   fld('absenceHours', '多久没来算挂念', '超过这么久没见，回来时心里会挂一下；再长会转成担心（一天最多提一次）', '小时', 4, 72, 1, '待机与叫人'),
+  fld('pingTarget', '主动消息发到哪一档', '0 = 当前会话；1 = 你指定的会话（在「主动消息」卡片里选）；2 = 专用会话（第一次开口时自动新开一条，以后一直用它）', '档', 0, 2, 1, '待机与叫人'),
   // 干活与累（2026-11-07 用户定：累按「有几个会话在跑」算，不再靠模型估）
   //   workEvery / workWindow / workCap 2026-11-17 从面板撤掉：这是「怎么统计累」的实现细节，
   //   用户调了也不知道效果。值仍在 DEFAULT_CONFIG 里。
@@ -278,7 +279,7 @@ export const DEFAULT_CONFIG: EmotionConfig = {
   comboRemind: 8, breakLimit: 2, quietFrom: 23, quietTo: 7.5,
   idleQuietMin: 15, boredStartMin: 30, boredRate: 2,
   curiousRate: 1, curiousCap: 60, probeAtCurious: 40, probeGapMin: 10, absenceHours: 10,
-  pingBored: 70, pingGapMin: 40, legBoredDrop: 10, axisWeight: 1, growHour: 23,
+  pingBored: 70, pingGapMin: 40, legBoredDrop: 10, axisWeight: 1, growHour: 23, pingTarget: 2,
   workEvery: 10, workWindow: 5, workCap: 5,
   axisMid: 50, axisFloor: 20, axisPush: 40, axisHalfMin: 120,
   // 2026-11-16 用户定：0~100 整条线都要能用。起点 50（中立）、地板 20 ——
@@ -657,6 +658,10 @@ export interface EmotionState {
   idlePingAt: number
   idlePingCount: number
   idleNoone: number
+  /** 主动消息发到哪个会话（pingTarget=1 时用；空 = 还没选） */
+  pingSessionId: string
+  /** 专用会话 id（pingTarget=2 时用；空 = 还没建，第一次开口时新建） */
+  pingOwnSessionId: string
   lastJudgedAt: number
   lastJudgedText: string
   /** 上次按「有几个会话在跑」结算累的时刻（2026-11-07 用户定） */
@@ -862,6 +867,8 @@ export function blankState(cfg: EmotionConfig = DEFAULT_CONFIG): EmotionState {
     idlePingAt: 0,
     idlePingCount: 0,
     idleNoone: 0,
+    pingSessionId: '',
+    pingOwnSessionId: '',
     lastJudgedAt: 0,
     lastJudgedText: '',
     lastWorkAt: 0,
@@ -914,6 +921,8 @@ export function loadState(cfg: EmotionConfig = loadConfig()): EmotionState {
       }
       if (raw.lastDeltas && typeof raw.lastDeltas === 'object') st.lastDeltas = raw.lastDeltas
       if (typeof raw.lastPingText === 'string') st.lastPingText = raw.lastPingText.slice(0, 200)
+      if (typeof raw.pingSessionId === 'string') st.pingSessionId = raw.pingSessionId.slice(0, 80)
+      if (typeof raw.pingOwnSessionId === 'string') st.pingOwnSessionId = raw.pingOwnSessionId.slice(0, 80)
       // 衰减的小数账必须读回来（同 shockLog 那次的教训：漏一个字段 = 每轮都从零开始算）
       if (raw.dimCarry && typeof raw.dimCarry === 'object') {
         const c = raw.dimCarry as Record<string, unknown>

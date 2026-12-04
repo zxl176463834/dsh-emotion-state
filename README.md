@@ -186,7 +186,7 @@ git clone https://github.com/zxl176463834/dsh-emotion-state.git
 项目自带两个自检脚本，改完代码跑一遍：
 
 ```bash
-node check.mjs         # 数据与逻辑、4 条路由
+node check.mjs         # 数据与逻辑、6 条路由（含主动消息落点）
 node panel-check.mjs   # 设置页 19 项冒烟（最小 React 替身，不开浏览器）
 ```
 

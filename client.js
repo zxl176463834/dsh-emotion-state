@@ -17,7 +17,7 @@ window.__ModuleLoader__.load({
     const React = require('react')
     const h = React.createElement
     /** 跟 package.json 的 version 手动对齐（用户要能在面板上看见跑的是哪一版） */
-    const VERSION = '0.10.1'
+    const VERSION = '0.10.3'
 
     // 兜底（服务端会带 dims / dimLabel 下来，正常用服务端的）
     const DIM_ORDER_FALLBACK = ['curious', 'happy', 'worry', 'sad', 'bored', 'spent', 'sour', 'angry', 'surprise', 'stress']
@@ -130,6 +130,10 @@ window.__ModuleLoader__.load({
   '.moe-delta.down{color:#e0805f}',
   '.moe-why{font-size:12px;color:var(--dsw-alias-label-secondary);line-height:1.6;margin-top:4px}',
   '.moe-empty{font-size:12px;color:var(--dsw-alias-label-secondary);font-style:italic}',
+      '.moe-chip{font:inherit;font-size:12px;padding:5px 12px;border-radius:999px;cursor:pointer;background:transparent;color:var(--dsw-alias-label-secondary);border:1px solid var(--dsw-alias-border-l1,rgba(255,255,255,.14));transition:all .12s}',
+      '.moe-chip:hover{border-color:rgba(99,215,208,.5);color:var(--dsw-alias-label-primary)}',
+      '.moe-chip.on{background:rgba(99,215,208,.16);border-color:rgba(99,215,208,.55);color:#63d7d0}',
+      '.moe-select{font:inherit;font-size:12px;padding:5px 9px;border-radius:8px;background:var(--dsw-alias-bg-layer-2,rgba(255,255,255,.05));color:var(--dsw-alias-label-primary);border:1px solid var(--dsw-alias-border-l1,rgba(255,255,255,.14));max-width:420px}',
       '.moe-row{display:grid;grid-template-columns:52px 46px 1fr;gap:9px;font-size:12px;align-items:baseline;padding:4px 8px;border-radius:6px}',
       '.moe-row:nth-child(odd){background:rgba(255,255,255,.025)}',
       '.moe-row-t{color:var(--dsw-alias-label-secondary);font-variant-numeric:tabular-nums}',
@@ -265,6 +269,8 @@ window.__ModuleLoader__.load({
       const [newDue, setNewDue] = React.useState('60')
       // 彩蛋：达成之后点一下才展开那几件事（默认只给一行，不抢位置）
       const [secretOpen, setSecretOpen] = React.useState(false)
+      // 主动消息发到哪（2026-12-04）：会话清单 + 当前落点
+      const [ping, setPing] = React.useState(null)
 
       // 改完立刻存，不要保存键
       const saveCfg = (key, value) => {
@@ -290,10 +296,35 @@ window.__ModuleLoader__.load({
         }
       }
 
+      // 主动消息的落点：清单 + 当前档位（会话列表只在打开面板 / 保存后拉，不跟着 5 秒轮询）
+      const loadPing = async () => {
+        try {
+          const r = await fetch('/mo-emotion/sessions', { cache: 'no-store' })
+          if (r.ok) setPing(await r.json())
+        } catch (e) { /* 拿不到就只显示档位，不影响别的 */ }
+      }
+
+      const savePing = (mode, sessionId, newOwn) => {
+        const body = { mode }
+        if (sessionId !== undefined) body.sessionId = sessionId
+        if (newOwn === true) body.newOwn = true
+        setPing((cur) => Object.assign({}, cur || {}, { mode }))
+        fetch('/mo-emotion/ping-target', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(body),
+        }).then((r) => r.json()).then((j) => {
+          if (j && j.ok) setPing((cur) => Object.assign({}, cur || {}, { mode: j.mode, sessionId: j.sessionId, ownSessionId: j.ownSessionId }))
+        }).catch(() => {})
+        // 档位改完把清单也刷一下（可能刚新建过专用会话）
+        setTimeout(loadPing, 300)
+      }
+
       React.useEffect(() => {
         let alive = true
         const tick = async () => { if (alive) await load() }
         tick()
+        loadPing()
         const t = setInterval(tick, 5000)
         return () => { alive = false; clearInterval(t) }
       }, [])
@@ -430,7 +461,8 @@ window.__ModuleLoader__.load({
 
       const cfgNow = cfg || data.config || {}
       const settingsGroups = groups.map((g, gi) => {
-        const fields = schema.filter((f) => f.group === g)
+        // pingTarget 由下面的「主动消息」卡片接管，不再出一个重复的滑块
+        const fields = schema.filter((f) => f.group === g && f.key !== 'pingTarget')
         if (!fields.length) return null
         return h('details', { className: 'moe-group', key: g },
           h('summary', null, g + '（' + fields.length + '）'),
@@ -439,6 +471,13 @@ window.__ModuleLoader__.load({
           ),
         )
       })
+
+      const pingMode = ping && typeof ping.mode === 'number' ? ping.mode : (cfg ? Math.round(Number(cfg.pingTarget) || 0) : 2)
+      const pingSessions = ping && Array.isArray(ping.sessions) ? ping.sessions : []
+      const pingTitle = (sid) => {
+        const s = pingSessions.find((x) => x.id === sid)
+        return s && s.title ? s.title : '未命名'
+      }
 
       return h('div', { className: 'moe-wrap' },
         // 1. 这会儿
@@ -626,6 +665,51 @@ window.__ModuleLoader__.load({
           st.lastInjectedText
             ? h('div', { className: 'moe-box' }, st.lastInjectedText)
             : h('div', { className: 'moe-empty' }, '这一轮还没注入（可信度不够，或者还没聊完一轮）'),
+        ),
+
+        // 8. 主动消息发到哪（2026-12-04 用户反馈：别闯进正在聊的会话）
+        h('div', { className: 'moe-sec' },
+          h('div', { className: 'moe-sec-head' },
+            h('div', { className: 'moe-sec-title' }, '主动消息发到哪'),
+            h('div', { style: { marginLeft: 'auto', fontSize: 11, color: 'var(--dsw-alias-label-secondary)' } },
+              pingMode === 0 ? '当前会话' : pingMode === 1 ? '指定会话' : '专用会话'),
+          ),
+          h('div', { className: 'moe-empty', style: { fontStyle: 'normal', fontSize: 11 } },
+            '闲时我自己开口的那句话。默认发到一条专用会话，不打断你正在聊的内容。'),
+          h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' } },
+            ...[
+              { m: 0, t: '当前会话' },
+              { m: 1, t: '指定会话' },
+              { m: 2, t: '专用会话' },
+            ].map((o) => h('button', {
+              key: 'pm' + o.m,
+              className: 'moe-chip' + (pingMode === o.m ? ' on' : ''),
+              onClick: () => savePing(o.m, o.m === 1 ? ((ping && ping.sessionId) || '') : undefined),
+            }, o.t)),
+            pingMode === 1
+              ? h('select', {
+                  className: 'moe-select',
+                  value: (ping && ping.sessionId) || '',
+                  onChange: (e) => savePing(1, e.target.value),
+                },
+                h('option', { value: '' }, '（选一条会话）'),
+                ...pingSessions.map((s) => h('option', { key: s.id, value: s.id },
+                  (s.title || '未命名') + ' · ' + String(s.id).slice(-8))))
+              : null,
+            pingMode === 2
+              ? h('span', { style: { fontSize: 11, color: 'var(--dsw-alias-label-secondary)' } },
+                  (ping && ping.ownSessionId)
+                    ? '在用「' + pingTitle(ping.ownSessionId) + '」'
+                    : '还没建，下次我开口时自动新建一条')
+              : null,
+            pingMode === 2 && ping && ping.ownSessionId
+              ? h('button', { className: 'moe-chip', onClick: () => savePing(2, undefined, true) }, '换一条')
+              : null,
+          ),
+          pingMode === 1 && !(ping && ping.sessionId)
+            ? h('div', { className: 'moe-empty', style: { fontStyle: 'normal', fontSize: 11 } },
+                '还没选会话，现在会先发到当前会话；选完就固定发过去。')
+            : null,
         ),
 
         // 8. 全部数值（按后端 schema 生成，改完立刻存）
