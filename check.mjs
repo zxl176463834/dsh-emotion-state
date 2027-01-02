@@ -105,6 +105,65 @@ stI.askedPromises.px1 = Date.now()
 ok('问过的那条不再重复提', !m.buildInjection(stI, '用户').includes('修的时候拍给我看'))
 
 // ---------------------------------------------------------------------------
+// 2027-01-01 多会话更新：注入记账按会话 / 按时刻排序 / 承诺漏记提示词
+// ---------------------------------------------------------------------------
+const stIS = m.blankState(cfg)
+stIS.lastReason = '他夸了我'
+stIS.lastConfidence = 90
+stIS.updatedAt = Date.now()
+stIS.injectedBy = { 'session-A': stIS.updatedAt }
+ok('注入记账按会话：会话 A 读过就跳过 A', m.shouldInject(stIS, 6, 55, 'session-A').ok === false)
+ok('注入记账按会话：会话 B 没读过照样注入', m.shouldInject(stIS, 6, 55, 'session-B').ok === true)
+ok('排序：同一时刻新会话排在旧会话后面（不算迟到）', m.judgeIsLate({ at: 100, born: 10 }, 100, 20) === false)
+ok('排序：同一时刻旧会话的迟到结果要丢掉', m.judgeIsLate({ at: 100, born: 20 }, 100, 10) === true)
+ok('排序：更早时刻的结果算迟到', m.judgeIsLate({ at: 100, born: 10 }, 99, 999) === true)
+ok('排序：没有已落账的判断时不拦', m.judgeIsLate(null, 1, 1) === false)
+const prm = m.sysPrompt({ self: 'AI', owner: '用户' })
+ok('判定提示词：理由写了「记下了」就必须填 promise', prm.includes('promise 是 null，就是漏记'))
+const dp1 = m.parseDelta('{"moodDelta":0,"dims":{},"reason":"x","confidence":70,"promise":{"text":"明天拍给我看","dueMin":0}}')
+ok('parseDelta 能解析 promise', !!dp1 && !!dp1.promise && dp1.promise.text === '明天拍给我看' && dp1.promise.dueMin === 0)
+// 投递：指定会话在线就投它；不在线又恢复/新建不了时不回退当前会话（fail-closed）
+const callsA = []
+const tgtA = { followup: async () => { callsA.push('target') } }
+const curA = { followup: async () => { callsA.push('current') } }
+const ctxA = { agents: { list: () => [curA], get: (sid) => (sid === 's-live' ? tgtA : undefined) }, get: () => undefined }
+const stA = m.blankState(cfg)
+stA.pingSessionId = 's-live'
+const rA = await m.deliverPing(ctxA, stA, { ...cfg, pingTarget: 1 }, 'x')
+ok('投递：指定会话在线就投它、不碰当前会话', rA.ok === true && rA.where === '指定会话' && callsA[0] === 'target' && !callsA.includes('current'), JSON.stringify(rA))
+const callsB = []
+const curB = { followup: async () => { callsB.push('current') } }
+const ctxB = { agents: { list: () => [curB], get: () => undefined }, get: () => undefined }
+const stB = m.blankState(cfg)
+stB.pingSessionId = 's-ghost'
+const rB = await m.deliverPing(ctxB, stB, { ...cfg, pingTarget: 1 }, 'x')
+ok('投递：指定会话不在线、恢复不了、新建不了 → 不回当前会话', rB.ok === false && callsB.length === 0, JSON.stringify(rB))
+
+// 2027-01-02 对外版：按会话隔离开关（默认关 = 共用一份；开 = 每个会话各存一份）
+const isoOff = m.loadConfig()
+ok('隔离开关默认是关的', Number(isoOff.isolateSessions) === 0)
+const gState = m.loadState(isoOff)
+gState.lastReason = '全局那份'
+m.saveState(gState, isoOff)
+m.setStateScope('sess-A')
+const shared = m.loadState(isoOff)
+ok('隔离开关关着：设了会话也还是读全局那一份', shared.lastReason === '全局那份')
+m.setStateScope('')
+const isoCfg = { ...isoOff, isolateSessions: 1 }
+m.setStateScope('sess-A')
+const sA = m.loadState(isoCfg); sA.lastReason = 'A会话的事'
+m.saveState(sA, isoCfg)
+m.setStateScope('sess-B')
+const sB = m.loadState(isoCfg); sB.lastReason = 'B会话的事'
+m.saveState(sB, isoCfg)
+m.setStateScope('sess-A')
+ok('隔离：会话 A 读回自己那份', m.loadState(isoCfg).lastReason === 'A会话的事')
+m.setStateScope('sess-B')
+ok('隔离：会话 B 读回自己那份', m.loadState(isoCfg).lastReason === 'B会话的事')
+m.setStateScope('')
+ok('隔离：会话的状态没盖掉全局那一份', m.loadState(isoOff).lastReason === '全局那份')
+
+// ---------------------------------------------------------------------------
 // 像宿主一样挂一遍，逐个打路由
 // ---------------------------------------------------------------------------
 console.log('\n[自检] 路由')

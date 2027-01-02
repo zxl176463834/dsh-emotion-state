@@ -19,19 +19,19 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync } from
 import { join } from 'node:path'
 import { judge } from './judge.js'
 import { composePing } from './ping.js'
-export { parseDelta } from './judge.js'
+export { parseDelta, sysPrompt } from './judge.js'
 import {
   STORE, activeCombos, activeSessionCount, addBoundary, addMilestone, addPromise, addRefusal, apologize, applyDelta, applyEvent, axisInfo, buildInjection, closeRefusals, dropTrust,
   clamp, comboView, debtScore, decay, dimBase, growLine, growView, idleTick, loadConfig, noteAbsence, loadState, markPresent, markSeen, maybeMarkStrong, maybeQuarrel, moodExpectedOf,
-  overduePromise, pendingPromises, probeConflict, refreshLeadCombo, resolvePromise, resumeAfterSleep, saveConfig,
-  saveState, schemaCheck, settleDebt, shouldInject, tickGrow, trustInfo, trustShift, workDue, workTick,
+  overduePromise, pendingPromises, probeConflict, reconcileDebts, refreshLeadCombo, resolvePromise, resumeAfterSleep, saveConfig,
+  saveState, schemaCheck, settleDebt, shouldInject, judgeIsLate, setStateScope, tickGrow, trustInfo, trustShift, workDue, workTick,
   CFG_GROUPS, CFG_SCHEMA, DIARY_PATH, DSH_HOME, DIM_DEFS, DIM_LABEL, DIMS, MILESTONE_KINDS, loveState, type EmotionConfig,
 } from './state.js'
 
 export const name = 'mo-emotion'
 
 /** 跟 package.json 的 version 手动对齐（用户要能在面板上看见跑的是哪一版） */
-export const VERSION = '0.10.3'
+export const VERSION = '0.10.8'
 
 // 调试/设置页用：把纯函数露出来（不影响插件行为）
 // 2026-11-16：改成 `export *` —— 原来是一份手写的具名列表，加函数忘了同步就静默漏掉
@@ -45,6 +45,13 @@ const DIAG = join(STORE, 'diag.log')
 const MOUNT_SCAN_MS = 5000
 const OWNER = process.env.DSH_EMOTION_OWNER || '用户'
 const SELF = process.env.DSH_EMOTION_SELF || 'AI'
+
+/** 2027-01-02 对外版：按会话隔离——临时把状态读写切到某个会话那份（同步调用前后设回空） */
+function withScope<T>(sid: string, fn: () => T): T {
+  if (!sid) return fn()
+  setStateScope(sid)
+  try { return fn() } finally { setStateScope('') }
+}
 
 function diag(msg: string): void {
   try {
@@ -160,8 +167,9 @@ function scheduleJudge(ctx: any, agent: any, sid: string, userText: string, repl
   if (judging.has(sid)) return
   // ⚠ 同一条消息只判一次：不然我自己说一句话也会触发一轮判断，
   //   而判断收尾会走「他回来了」的回落——把待机攒起来的好奇/闷白压回去（2026-11-06 踩过）
-  const pre = loadState()
-  const sameByTime = msgAt > 0 && msgAt <= (Number(pre.lastJudgedAt) || 0)
+  // 2027-01-01：按会话记——别的会话判过，不该把这个会话的消息也挡掉
+  const pre = withScope(sid, () => loadState())
+  const sameByTime = msgAt > 0 && msgAt <= (Number((pre.judgedAt || {})[sid]) || 0)
   const sameByText = !msgAt && pre.lastJudgedText && pre.lastJudgedText === userText
   if (sameByTime || sameByText) return
   judging.add(sid)
@@ -188,7 +196,16 @@ function scheduleJudge(ctx: any, agent: any, sid: string, userText: string, repl
         diag('判断失败：' + d.__err)
         return
       }
-      const st = loadState(cfg)
+      const st = withScope(sid, () => loadState(cfg))
+      // 2027-01-01 多会话按「对话发生那一刻 + 会话创建时间」排序合并（同一时刻旧会话在前）。
+      //   迟到的旧结果（比已经落账的那条还早）丢掉，不倒推新状态。
+      const born = Number(agent?.session?.header?.createdAt) || 0
+      const at = msgAt || Date.now()
+      const lk = st.lastJudgeKey
+      if (judgeIsLate(lk, at, born)) {
+        diag('迟到判断丢弃（' + sid + ' at=' + at + ' 早于已落账 ' + lk.at + '）')
+        return
+      }
       decay(st, Date.now(), cfg)
       // 他开机就说话的话，idleSweep 可能还没轮到——这里再补一次（noteAbsence 自己有节流，不会重复算）
       noteAbsence(st, Date.now(), cfg)
@@ -240,7 +257,9 @@ function scheduleJudge(ctx: any, agent: any, sid: string, userText: string, repl
       // 吵架：三个结构性条件，配额用完只憋着
       const q = maybeQuarrel(st, cfg)
       if (q.fired) diag('吵架：' + q.why + '（剩下配额见设置页）')
-      st.lastJudgedAt = msgAt || Date.now()
+      st.lastJudgeKey = { at, born }
+      st.judgedAt = Object.assign({}, st.judgedAt || {}, { [sid]: at })
+      st.lastJudgedAt = at
       st.lastJudgedText = userText.slice(0, 200)
       // 成长：每轮记一笔，到点（或跨天）才结算成一天（v0.6）
       // 这一轮有没有出错：nag=他指出的，slip=我自己报的（2026-11-09 用户定，认真按这个扣）
@@ -251,7 +270,7 @@ function scheduleJudge(ctx: any, agent: any, sid: string, userText: string, repl
       }
       const mark = maybeMarkStrong(st, cfg)
       if (mark.wrote) diag('强情绪留痕：' + (mark.replaced ? '换掉今天那条（更强了）' : '写了一条') + ' ← ' + mark.why)
-      saveState(st, cfg)
+      withScope(sid, () => saveState(st, cfg))
       const combos = activeCombos(st, cfg).map((c) => c.def.id + '(' + c.trend + ')').join(',') || '-'
       diag('判断 mood=' + st.mood + ' axis=' + st.axis + ' trust=' + st.trust +
         ' dMood=' + d.moodDelta + ' combos=' + combos +
@@ -337,8 +356,8 @@ export async function sayInSession(agent: any, text: string): Promise<{ ok: bool
     const 消息 = {
       id: 'mo-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8),
       role: 'user',
-      // 2026-11-18：末尾挂一个 ⌁ 暗号。下一轮我看到它以 ⌁ 结尾，就知道
-      //   「这句是我自己主动说的」，只当已经说过、不再接话——
+      // 2026-11-18 用户定：末尾挂一个 ⌁ 暗号。下一轮我看到它以 ⌁ 结尾，
+      //   就知道「这句是我自己主动说的」，只当已经说过、不再接话——
       //   否则 followup 伪装成 user 消息，我会把它当成用户在问，说一句答一句，自问自答。
       //   用可见符号不用零宽字符：零宽很可能在分词那步被吃掉，看不见也就认不出。
       content: [{ type: 'text', text: String(text).trimEnd() + ' ⌁' }],
@@ -352,15 +371,47 @@ export async function sayInSession(agent: any, text: string): Promise<{ ok: bool
 }
 
 /**
- * 指定会话投递（2026-12-04 用户反馈）：主动开口别总往「当前活跃会话」里塞，
- *   会打断用户正在聊的内容。宿主有现成的 sessionController.prompt，
- *   可以发到任意会话（不需要那边有活着的 agent），换会话也能用。
+ * 指定会话投递（2026-12-04 用户：主动开口别总往「当前活跃会话」里塞，会打断正在聊的内容）。
+ *   照 QQ 桥的做法：先按 sessionId 拿到那个会话的 agent，再 agent.followup 投进去。
+ *   ⚠ 别用 sessionController.prompt —— 这版宿主上它内部要 signal.throwIfAborted()，
+ *     不传 signal 就抛 "Cannot read properties of undefined (reading 'throwIfAborted')"，
+ *     2026-12-04 实测两次都掉回当前会话，还白白新建了两条空会话。
  */
-function promptOf(ctx: any): ((p: any) => Promise<any>) | undefined {
-  const sc = ctx?.get?.('sessionController')
-  if (typeof sc?.prompt === 'function') return sc.prompt.bind(sc)
-  if (typeof sc?.session?.prompt === 'function') return sc.session.prompt.bind(sc.session)
-  return undefined
+/** 等一个会话挂上 agent（最多等 waitMs），有就返回 agent */
+async function waitAgent(ctx: any, sid: string, waitMs: number): Promise<any> {
+  const deadline = Date.now() + waitMs
+  for (;;) {
+    let ag: any = null
+    try { ag = ctx?.agents?.get?.(sid) || null } catch { /* 拿不到就再等 */ }
+    if (ag && typeof ag.followup === 'function') return ag
+    if (Date.now() >= deadline) return null
+    await new Promise((r) => setTimeout(r, 500))
+  }
+}
+
+/** 把一个不在线的会话恢复起来：宿主 sessionController.resolveAgent 是正路；没有就退 ctx.agents.resume */
+async function reviveSession(ctx: any, sid: string): Promise<any> {
+  try {
+    const sc = ctx?.get?.('sessionController')
+    if (sc && typeof sc.resolveAgent === 'function') {
+      const r: any = await sc.resolveAgent(sid)
+      const ag = r && r.agent
+      if (ag && typeof ag.followup === 'function') return ag
+      diag('恢复会话没成：' + JSON.stringify(r && r.error ? r.error : r).slice(0, 160))
+    }
+  } catch (e: any) {
+    diag('恢复会话出错：' + (e?.message || String(e)))
+  }
+  try {
+    if (typeof ctx?.agents?.resume === 'function') {
+      const h: any = await ctx.agents.resume({ resumeSessionId: sid })
+      const ag = h && h.agent ? h.agent : h
+      if (ag && typeof ag.followup === 'function') return ag
+    }
+  } catch (e: any) {
+    diag('恢复会话出错（直接恢复）：' + (e?.message || String(e)))
+  }
+  return null
 }
 
 /** 自己的工作区：优先当前会话所在的，其次登记过的第一个，再退回 <DSH_HOME>/workspace */
@@ -402,45 +453,80 @@ async function newPingSession(ctx: any, agent: any): Promise<string> {
 }
 
 /**
- * 主动开口的投递：按配置分三档。
- *   0 = 当前会话（老行为）；1 = 用户指定的会话；2 = 专用会话（第一次自动新开、以后复用）。
- *   指定了但投不进去（会话被删 / 服务不可用）→ 清掉记录、退回当前会话，不让它卡死。
+ * 指定会话 / 专用会话的保证流程（2027-01-01 用户定）：
+ *   不在线 → 恢复；恢复不起来 → 新建一个会话接上，以后都投新的。启动时做一次，投递时兜底一次。
  */
-async function deliverPing(ctx: any, st: any, cfg: any, text: string): Promise<{ ok: boolean; where: string; 说?: string }> {
-  const agent: any = (ctx.agents?.list?.() ?? [])[0] || null
+async function ensureTarget(ctx: any, st: any, cfg: any, mode: number): Promise<{ agent: any; sid: string } | { fail: string }> {
+  const pick: any = (ctx.agents?.list?.() ?? [])[0] || null
+  const field = mode === 1 ? 'pingSessionId' : 'pingOwnSessionId'
+  const label = mode === 1 ? '指定会话' : '专用会话'
+  let sid = String(st[field] || '').trim()
+  if (!sid) {
+    if (mode === 2) {
+      sid = await newPingSession(ctx, pick)
+      if (sid) {
+        st[field] = sid
+        try { saveState(st, cfg) } catch { /* 存不下不挡投递 */ }
+      }
+    }
+    if (!sid) return { fail: mode === 1 ? '还没指定会话' : '专用会话没建成' }
+  }
+  let ag = await waitAgent(ctx, sid, 1000)
+  if (ag) return { agent: ag, sid }
+  diag(label + '不在线，试着恢复：' + sid)
+  ag = await reviveSession(ctx, sid)
+  if (!ag) ag = await waitAgent(ctx, sid, 10000)
+  if (ag) {
+    diag(label + '恢复好了：' + sid)
+    return { agent: ag, sid }
+  }
+  diag(label + '恢复不起来，新建一条接上（原 ' + sid + '）')
+  const nsid = await newPingSession(ctx, pick)
+  if (!nsid) return { fail: '恢复不起来，新建也没成' }
+  const nag = await waitAgent(ctx, nsid, 10000)
+  st[field] = nsid
+  try { saveState(st, cfg) } catch { /* 存不下不挡投递 */ }
+  diag('新建了' + label + '：' + nsid + (nag ? '（已挂上）' : '（10 秒内没挂上）'))
+  return nag ? { agent: nag, sid: nsid } : { fail: '新建的' + label + '没挂上' }
+}
+
+/** 投递报错才重试：每 10 秒一次，重试 3 次还不行就丢掉（2027-01-01 用户定） */
+async function sayWithRetry(agent: any, text: string): Promise<{ ok: boolean; 说?: string }> {
+  let r = await sayInSession(agent, text)
+  if (r.ok) return r
+  for (let i = 1; i <= 3; i++) {
+    diag('投递报错（' + (r.说 || '未知') + '），10 秒后第 ' + i + ' 次重试')
+    await new Promise((rr) => setTimeout(rr, 10000))
+    r = await sayInSession(agent, text)
+    if (r.ok) { diag('第 ' + i + ' 次重试投进去了'); return r }
+  }
+  diag('重试 3 次都没成，这条丢掉：' + (r.说 || '未知'))
+  return r
+}
+
+/**
+ * 主动开口的投递：按配置分三档。
+ *   0 = 当前会话（老行为）；1 = 指定的会话；2 = 专用会话（第一次自动新开、以后复用）。
+ *   2027-01-01 用户定：投不进去不再退回当前会话（fail-closed）——
+ *   指定会话 / 专用会话走 ensureTarget（不在线就恢复，恢复不起来就新建）；投递报错才重试。
+ */
+export async function deliverPing(ctx: any, st: any, cfg: any, text: string): Promise<{ ok: boolean; where: string; 说?: string }> {
   const mode = Math.round(Number(cfg.pingTarget) || 0)
-  const fallback = async (why: string) => {
-    const r = await sayInSession(agent, text)
-    return r.ok ? { ok: true, where: '当前会话（' + why + '）' } : { ok: false, where: '当前会话', 说: r.说 }
+  if (mode === 0) {
+    const agent: any = (ctx.agents?.list?.() ?? [])[0] || null
+    const r = await sayWithRetry(agent, text)
+    return r.ok ? { ok: true, where: '当前会话' } : { ok: false, where: '当前会话', 说: r.说 }
   }
-  if (mode === 0) return fallback('配置为当前会话')
-  const prompt = promptOf(ctx)
-  if (!prompt) return fallback('拿不到 sessionController')
-  let sid = String(mode === 1 ? st.pingSessionId || '' : st.pingOwnSessionId || '')
-  if (mode === 2 && !sid) {
-    sid = await newPingSession(ctx, agent)
-    if (sid) st.pingOwnSessionId = sid
-  }
-  if (!sid) return fallback(mode === 1 ? '还没指定会话' : '专用会话没建成')
-  try {
-    await prompt({
-      requestId: 'mo-ping-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8),
-      sessionId: sid,
-      mode: 'queue',
-      content: [{ type: 'text', text: String(text).trimEnd() + ' ⌁' }],
-    })
-    return { ok: true, where: mode === 1 ? '指定会话' : '专用会话' }
-  } catch (e: any) {
-    if (mode === 1) st.pingSessionId = ''
-    else st.pingOwnSessionId = ''
-    return fallback('目标会话失效：' + (e?.message || String(e)))
-  }
+  const label = mode === 1 ? '指定会话' : '专用会话'
+  const t = await ensureTarget(ctx, st, cfg, mode)
+  if ('fail' in t) return { ok: false, where: label, 说: t.fail }
+  const r = await sayWithRetry(t.agent, text)
+  return r.ok ? { ok: true, where: label } : { ok: false, where: label, 说: r.说 }
 }
 
 /**
  * 磁盘上的会话清单（含早就关掉的历史）：
  *   数据源 <DSH_HOME>/storages/session_projcache/sessions/<id>.json，标题在 record.rows.title.val。
- *   抄 QQ 桥的做法——sessions.list() 只给这个进程加载过的，历史会话拿不到。
  */
 export function listSessionsOnDisk(): Array<{ id: string; title: string; at: number; cwd: string }> {
   const dir = join(DSH_HOME, 'storages', 'session_projcache', 'sessions')
@@ -461,6 +547,56 @@ export function listSessionsOnDisk(): Array<{ id: string; title: string; at: num
   out.sort((a, b) => b.at - a.at)
   return out.slice(0, 200)
 }
+
+/**
+ * 给面板下拉用的会话清单（2026-12-04 照 QQ 桥的写法）：
+ *   ① 这个进程里活着的（sessions.list + sessionTitle）排前面
+ *   ② 磁盘上的历史会话（已归档的跳过）标「关着」
+ *   存下拉里的 id 是会话 id，不是手填。
+ */
+export function listSessionsForPicker(ctx: any): Array<{ id: string; title: string; alive: boolean; at: number; cwd: string }> {
+  const key = (id: any) => String(id || '').replace(/^session-/, '')
+  const 归档 = new Set<string>()
+  try {
+    const reg = ctx?.get?.('workspaceRegistry') || ctx?.workspaceRegistry
+    for (const x of (reg && reg.archivedSessionIds) || []) 归档.add(key(x))
+  } catch { /* 没登记就是没有归档 */ }
+  const out: Array<{ id: string; title: string; alive: boolean; at: number; cwd: string }> = []
+  const seen = new Set<string>()
+  try {
+    const sess = ctx?.get?.('sessions')
+    const titles = ctx?.get?.('sessionTitle')
+    if (sess && typeof sess.list === 'function') {
+      for (const s of sess.list()) {
+        if (归档.has(key(s.id))) continue
+        let title = ''
+        try {
+          const snap = titles && typeof titles.get === 'function' ? titles.get(s) : undefined
+          title = snap && snap.title ? String(snap.title) : ''
+        } catch { /* 拿不到标题就给短 id */ }
+        seen.add(key(s.id))
+        out.push({ id: String(s.id), title, alive: true, at: Number.MAX_SAFE_INTEGER - out.length, cwd: '' })
+      }
+    }
+  } catch { /* 服务没就绪 */ }
+  for (const x of listSessionsOnDisk()) {
+    if (归档.has(key(x.id)) || seen.has(key(x.id))) continue
+    seen.add(key(x.id))
+    out.push({ id: x.id, title: x.title, alive: false, at: x.at, cwd: x.cwd })
+  }
+  // 开着的保持原序在前；历史按「有标题优先 → 时间新优先」
+  out.sort((a, b) => {
+    if (a.alive !== b.alive) return a.alive ? -1 : 1
+    if (!a.alive) {
+      const A = a.title ? 1 : 0
+      const B = b.title ? 1 : 0
+      if (A !== B) return B - A
+    }
+    return (b.at || 0) - (a.at || 0)
+  })
+  return out
+}
+
 
 
 /**
@@ -572,7 +708,7 @@ async function idleSweep(ctx: any): Promise<void> {
       const text = await composePing(ctx, agent, st, t.idleMin, OWNER)
       // 2026-11-10 用户定「我安静你才开口」：先试会话内，没会话才走 QQ。
       //   闷只在没人说话时涨，所以走到这里必然是他安静够久了，不会打断他。
-      // 2026-12-04 用户反馈：主动开口闯进正在聊的会话会打乱内容——
+      // 2026-12-04 用户：主动开口闯进正在聊的会话会打乱内容——
       //   按配置投递：当前会话 / 指定会话 / 专用会话（第一次自动新开、以后复用）。
       const inChat = await deliverPing(ctx, st, cfg, text)
       if (inChat.ok) {
@@ -641,6 +777,10 @@ export function apply(ctx: any): void {
     st.migrateNote = ''
     saveState(st, cfg0)
   }
+  // v0.10.2 一次性对账（2026-11-21）：旧规则把「改期满 3 次」当失信，已经兑现的承诺把信任补回来
+  const fixed = reconcileDebts(st, cfg0)
+  if (fixed > 0) diag('对账：把「改期被当成失信」扣掉的 ' + fixed + ' 点信任补回来了，现在 trust=' + st.trust)
+  saveState(st, cfg0)
   ctx.logger.info('mo-emotion v' + VERSION + ' 已加载 mood=' + st.mood + ' axis=' + st.axis +
     ' trust=' + st.trust + ' dims=' + Object.entries(st.dims).map(([k, v]) => k + ':' + v).join(' '))
   diag('v' + VERSION + ' 加载 mood=' + st.mood + ' axis=' + st.axis + ' trust=' + st.trust)
@@ -764,7 +904,7 @@ export function apply(ctx: any): void {
           }
         },
       })
-      // 主动消息的落点（2026-12-04 用户反馈）：别总塞进正在聊的会话
+      // 主动消息的落点（2026-12-04 用户：别总塞进正在聊的会话）
       ws.register({
         kind: 'exact',
         path: '/mo-emotion/sessions',
@@ -774,7 +914,7 @@ export function apply(ctx: any): void {
             const st = loadState(cfg)
             sendJson(res, 200, {
               ok: true,
-              sessions: listSessionsOnDisk(),
+              sessions: listSessionsForPicker(ctx),
               mode: Math.round(Number(cfg.pingTarget) || 0),
               sessionId: st.pingSessionId || '',
               ownSessionId: st.pingOwnSessionId || '',
@@ -872,23 +1012,25 @@ export function apply(ctx: any): void {
             text: () => {
               try {
                 const cfg = loadConfig()
-                const s = loadState(cfg)
+                const s = withScope(sid, () => loadState(cfg))
                 decay(s, Date.now(), cfg)
-                const chk2 = shouldInject(s)
+                // 2027-01-01：注入记账按会话记——谁读过这次情绪，单独算
+                const chk2 = shouldInject(s, 6, 55, sid)
                 if (!chk2.ok) {
                   if (chk2.why === 'lowConfidence' || chk2.why === 'stale') {
-                    s.injectedFor = s.updatedAt
-                    saveState(s, cfg)
+                    s.injectedBy = Object.assign({}, s.injectedBy || {}, { [sid]: s.updatedAt })
+                    withScope(sid, () => saveState(s, cfg))
                     diag('这次不注入：' + chk2.why)
                   }
                   return ''
                 }
                 const line = buildInjection(s, OWNER, 'event')
                 if (!line) return ''
+                s.injectedBy = Object.assign({}, s.injectedBy || {}, { [sid]: s.updatedAt })
                 s.injectedFor = s.updatedAt
                 s.lastInjectedText = line
                 s.lastInjectedAt = Date.now()
-                saveState(s, cfg)
+                withScope(sid, () => saveState(s, cfg))
                 diag('注入：' + line.replace(/\n/g, ' ').slice(0, 120))
                 return line
               } catch (e: any) {
@@ -930,6 +1072,24 @@ export function apply(ctx: any): void {
   } catch (e: any) {
     ctx.logger.warn('mo-emotion: 监听挂载失败 ' + (e?.message || String(e)))
   }
+
+  // 2027-01-01 用户定：启动时检查一次指定会话——不在线先恢复，恢复不起来就新建
+  try {
+    if (Math.round(Number(cfg0.pingTarget) || 0) === 1) {
+      void (async () => {
+        try {
+          await new Promise((r) => setTimeout(r, 1500))
+          const c = loadConfig()
+          if (Math.round(Number(c.pingTarget) || 0) !== 1) return
+          const s = loadState(c)
+          const t = await ensureTarget(ctx, s, c, 1)
+          diag('启动检查指定会话：' + ('fail' in t ? t.fail : '在线（' + t.sid + '）'))
+        } catch (e: any) {
+          diag('启动检查指定会话出错：' + (e?.message || String(e)))
+        }
+      })()
+    }
+  } catch { /* 检查失败不影响启动 */ }
 
   // 待机扫描（P2）：每分钟问一次「还没人理吗」。不在待机时几乎零开销（读一次状态就返回）
   try {

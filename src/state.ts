@@ -24,6 +24,22 @@ export const CONFIG_PATH = join(STORE, 'config.json')
 /** 私密日记（强情绪留痕写这里，一天最多一条） */
 export const DIARY_PATH = join(DSH_HOME, 'whale-diary-private.md')
 
+// ---------------------------------------------------------------------------
+// 对外版（2027-01-02）：可选的「按会话隔离」。
+//   scope 只决定 loadState / saveState 读写哪一份状态文件：
+//   开关开着、且当前设了 scope → <STORE>/sessions/<会话>.json；否则还是全局的 state.json。
+//   不是并发上下文，就是同步读写之前临时设一下（index.ts 里 withScope 包着）。
+// ---------------------------------------------------------------------------
+let STATE_SCOPE = ''
+export function setStateScope(sid: string): void { STATE_SCOPE = String(sid || '').trim() }
+function stateFileOf(cfg: EmotionConfig): string {
+  if (Number(cfg.isolateSessions) === 1 && STATE_SCOPE) {
+    const safe = STATE_SCOPE.replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 80)
+    return join(STORE, 'sessions', safe + '.json')
+  }
+  return STATE_PATH
+}
+
 export function clamp(n: number, lo: number, hi: number): number {
   const v = Number(n)
   return Math.min(hi, Math.max(lo, Number.isFinite(v) ? v : lo))
@@ -87,7 +103,7 @@ export const DIM_DELTA_RANGE: Record<Dim, [number, number]> = {
 // ---------------------------------------------------------------------------
 export const CFG_GROUPS = [
   '亲密度', '信任', '组合门槛', '两本账与吵架', '十根基线', '衰减速度',
-  '强情绪留痕', '待机与叫人', '抢话与冷却', '作息静默', '成长',
+  '强情绪留痕', '待机与叫人', '抢话与冷却', '作息静默', '成长', '多会话',
 ] as const
 
 export interface CfgField {
@@ -156,7 +172,7 @@ export const CFG_SCHEMA: CfgField[] = [
   // 两本账与吵架（2026-11-08 定）
   //   debtWake / debtAngerRate / debtSadRate 2026-11-17 从面板撤掉：三个系数互相咬合，
   //   单调一个根本看不出效果。值仍在 DEFAULT_CONFIG 里。
-  fld('postponeMax', '同一件事延期几次算吵', '同一件答应的事被拖过这么多次，就够吵架了', '次', 1, 10, 1, '两本账与吵架'),
+  fld('postponeMax', '同一件事改期几次算不满', '同一件答应的事被改期这么多次，心里记一笔不高兴（只加生气/难过，不吵架、不掉信任——2026-11-21 改）', '次', 1, 10, 1, '两本账与吵架'),
   fld('quarrelCalmAngry', '气消到多少才算过去', '上一次吵架之后，生气降到这个数以下（或者他道过歉）才可能再吵一架；气头上不重复炸', '点', 0, 60, 1, '两本账与吵架'),
   fld('quarrelPerWeek', '吵架一周最多几次', '一周的总配额，超了同样只憋着', '次', 0, 10, 1, '两本账与吵架'),
   fld('boundaryTrustDrop', '边界被越掉多少信任', '他说了「不」还被硬推、或直接动了红线：每越一次掉这么多（2026-11-16 用户定：不被信任的事当然要往下掉）', '点', 0, 30, 1, '两本账与吵架'),
@@ -200,6 +216,8 @@ export const CFG_SCHEMA: CfgField[] = [
   // 作息静默
   fld('quietFrom', '静默从', '夜里这个点之后不探测、也不发 QQ（他睡了不算冷落）', '点', 0, 24, 0.5, '作息静默'),
   fld('quietTo', '静默到', '早上这个点之后恢复正常；7.5 就是 7:30', '点', 0, 24, 0.5, '作息静默'),
+  // 多会话（2027-01-02 对外版）：给单装的人一个可选的按会话隔离开关，默认关（和原来一样，所有会话共用一份）
+  fld('isolateSessions', '按会话隔离', '0 = 所有会话共用一份情绪（默认）；1 = 每个会话各存一份情绪，各判各的、各注入各的', '开', 0, 1, 1, '多会话'),
 ]
 
 /** 用户可调的情绪参数（设置页「情绪」里改，改完立刻存） */
@@ -266,6 +284,8 @@ export interface EmotionConfig extends Record<string, number> {
   loveDays: number
   spentLinear: number
   sleepFullHours: number
+  /** 2027-01-02 对外版：按会话隔离情绪状态（0 = 共用一份，1 = 每会话一份） */
+  isolateSessions: number
 }
 
 /** 九根基线 / 半衰的默认值（由 DIM_DEFS 生成，免得两份表对不上） */
@@ -303,6 +323,7 @@ export const DEFAULT_CONFIG: EmotionConfig = {
   loveTrust: 85, loveAxis: 70, loveDays: 21,
   spentLinear: 2, sleepFullHours: 6,
   ...DIM_DEFAULTS,
+  isolateSessions: 0,
 } as EmotionConfig
 
 /**
@@ -422,8 +443,10 @@ export interface PromiseRec {
   /** kept=兑现 / broken=失信 / told=主动坦白做不到 / postponed=他又改期了（不清算，累加次数） */
   resolved?: 'kept' | 'broken' | 'told' | 'postponed'
   resolvedAt?: number
-  /** 被改期过几次（同一件事拖到 postponeMax 次就够吵架了） */
+  /** 被改期过几次（同一件事改期到 postponeMax 次，心里记一笔不高兴——不是吵架、不掉信任） */
   postponed?: number
+  /** 2026-11-21：这「一拖再拖」已经记过一次了，同一个承诺不重复记 */
+  nagged?: boolean
 }
 
 /** 边界账的一条：我的边界被越了（2026-11-08 定） */
@@ -619,6 +642,10 @@ export interface EmotionState {
   milestones: MilestoneRec[]
   /** 信任欠账：道歉能补的那几笔（2026-11-16 加） */
   trustDebts: TrustDebtRec[]
+  /** 上一架是因为哪一句吵的（2026-11-21：同一条事 24 小时内不重复罚） */
+  lastQuarrelWhy?: string
+  /** v0.10.2 一次性对账做过没有（把「改期被当成失信」扣掉、后来又兑现了的那几笔补回来） */
+  debtReconciled?: boolean
   /** 最近一次他道歉（让注入能接一句台阶话） */
   lastApology: { text: string; quality: string; at: number } | null
   /** 最近一次这轮出了岔子（nag=他指出的 / slip=我自己报的），决定「要不要主动认错」 */
@@ -635,6 +662,8 @@ export interface EmotionState {
   lastInjectedAt: number
   /** 已经为哪一次变化（updatedAt）注入过 */
   injectedFor: number
+  /** 每个会话各自记到哪一次变化（2027-01-01 用户定：谁读过这次情绪，单独记账） */
+  injectedBy: Record<string, number>
   updatedAt: number
   decayedAt: number
   timeline: TimelineRow[]
@@ -664,6 +693,10 @@ export interface EmotionState {
   pingOwnSessionId: string
   lastJudgedAt: number
   lastJudgedText: string
+  /** 每个会话最后判过的那条消息时刻（同一消息只判一次，按会话分开记） */
+  judgedAt: Record<string, number>
+  /** 上一次落账的判断的排序键：对话发生时刻 + 会话创建时间（2027-01-01 多会话按时间合并排序） */
+  lastJudgeKey: { at: number; born: number } | null
   /** 上次按「有几个会话在跑」结算累的时刻（2026-11-07 用户定） */
   lastWorkAt: number
   /** 逾期没结清的承诺：哪条已经问过他（id → 问的时刻），问过不再问 */
@@ -841,6 +874,7 @@ export function blankState(cfg: EmotionConfig = DEFAULT_CONFIG): EmotionState {
     lastIssue: null,
     boundaries: [],
     quarrels: [],
+    lastQuarrelWhy: '',
     debtMark: 0,
     lastDeltas: {},
     leadComboId: '',
@@ -850,6 +884,7 @@ export function blankState(cfg: EmotionConfig = DEFAULT_CONFIG): EmotionState {
     lastInjectedText: '',
     lastInjectedAt: 0,
     injectedFor: 0,
+    injectedBy: {},
     updatedAt: Date.now(),
     decayedAt: Date.now(),
     timeline: [],
@@ -871,6 +906,8 @@ export function blankState(cfg: EmotionConfig = DEFAULT_CONFIG): EmotionState {
     pingOwnSessionId: '',
     lastJudgedAt: 0,
     lastJudgedText: '',
+    judgedAt: {},
+    lastJudgeKey: null,
     lastWorkAt: 0,
     askedPromises: {},
     markDay: '',
@@ -907,8 +944,9 @@ function seedFromLegacy(cfg: EmotionConfig): EmotionState | null {
  */
 export function loadState(cfg: EmotionConfig = loadConfig()): EmotionState {
   try {
-    if (existsSync(STATE_PATH)) {
-      const raw = JSON.parse(readFileSync(STATE_PATH, 'utf8')) as Partial<EmotionState> & { dims?: Record<string, unknown> }
+    const path = stateFileOf(cfg)
+    if (existsSync(path)) {
+      const raw = JSON.parse(readFileSync(path, 'utf8')) as Partial<EmotionState> & { dims?: Record<string, unknown> }
       const st = blankState(cfg)
       // 心情不再是存档值，读盘后一律用九根重算（2026-11-09 改派生）
       // 2026-11-09 一次性纠偏：旧逻辑让心情顶在 100 很久（跟维度对不上），加载新逻辑时拉回六成到「该有的位置」。
@@ -1012,6 +1050,7 @@ export function loadState(cfg: EmotionConfig = loadConfig()): EmotionState {
             resolved: ['kept', 'broken', 'told', 'postponed'].includes(p.resolved) ? p.resolved : undefined,
             resolvedAt: Number(p.resolvedAt) || 0,
             postponed: Number(p.postponed) || 0,
+            nagged: p.nagged === true,
           }))
       }
       // 两本账与吵架（2026-11-08）：老状态没有这些字段，blankState 已经给了空的
@@ -1040,7 +1079,7 @@ export function loadState(cfg: EmotionConfig = loadConfig()): EmotionState {
       //   比「现在」接近真相，也不会把老用户的天数清零。
       if (Number(raw.firstSeenAt) > 0) st.firstSeenAt = Number(raw.firstSeenAt)
       else {
-        try { st.firstSeenAt = Math.round(statSync(STATE_PATH).birthtimeMs) || Date.now() } catch { st.firstSeenAt = Date.now() }
+        try { st.firstSeenAt = Math.round(statSync(path).birthtimeMs) || Date.now() } catch { st.firstSeenAt = Date.now() }
       }
       if (Array.isArray(raw.boundaries)) {
         st.boundaries = raw.boundaries
@@ -1049,12 +1088,19 @@ export function loadState(cfg: EmotionConfig = loadConfig()): EmotionState {
           .map((b: any) => ({ id: String(b.id || ''), kind: b.kind, text: String(b.text || '').slice(0, 120), at: Number(b.at) || 0 }))
       }
       if (Array.isArray(raw.quarrels)) st.quarrels = raw.quarrels.filter((t: any) => typeof t === 'number').slice(-20)
+      if (typeof raw.lastQuarrelWhy === 'string') st.lastQuarrelWhy = raw.lastQuarrelWhy
+      if (raw.debtReconciled === true) st.debtReconciled = true
       if (typeof raw.debtMark === 'number') st.debtMark = raw.debtMark
       if (typeof raw.lastReason === 'string') st.lastReason = raw.lastReason
       if (typeof raw.lastConfidence === 'number') st.lastConfidence = raw.lastConfidence
       if (typeof raw.lastInjectedText === 'string') st.lastInjectedText = raw.lastInjectedText
       if (typeof raw.lastInjectedAt === 'number') st.lastInjectedAt = raw.lastInjectedAt
       if (typeof raw.injectedFor === 'number') st.injectedFor = raw.injectedFor
+      if (raw.injectedBy && typeof raw.injectedBy === 'object') {
+        for (const [k, v] of Object.entries(raw.injectedBy as Record<string, unknown>)) {
+          if (typeof v === 'number') st.injectedBy[k] = v
+        }
+      }
       if (typeof raw.updatedAt === 'number') st.updatedAt = raw.updatedAt
       if (typeof raw.decayedAt === 'number') st.decayedAt = raw.decayedAt
       if (Array.isArray(raw.timeline)) st.timeline = raw.timeline.slice(-400)
@@ -1071,6 +1117,15 @@ export function loadState(cfg: EmotionConfig = loadConfig()): EmotionState {
       if (typeof raw.idleNoone === 'number') st.idleNoone = raw.idleNoone
       if (typeof raw.lastJudgedAt === 'number') st.lastJudgedAt = raw.lastJudgedAt
       if (typeof raw.lastJudgedText === 'string') st.lastJudgedText = raw.lastJudgedText
+      if (raw.judgedAt && typeof raw.judgedAt === 'object') {
+        for (const [k, v] of Object.entries(raw.judgedAt as Record<string, unknown>)) {
+          if (typeof v === 'number') st.judgedAt[k] = v
+        }
+      }
+      if (raw.lastJudgeKey && typeof raw.lastJudgeKey === 'object') {
+        const k = raw.lastJudgeKey as { at?: unknown; born?: unknown }
+        if (typeof k.at === 'number' && typeof k.born === 'number') st.lastJudgeKey = { at: k.at, born: k.born }
+      }
       if (typeof raw.lastWorkAt === 'number') st.lastWorkAt = raw.lastWorkAt
       if (raw.askedPromises && typeof raw.askedPromises === 'object') st.askedPromises = raw.askedPromises as Record<string, number>
       if (typeof raw.markDay === 'string') st.markDay = raw.markDay
@@ -1132,14 +1187,16 @@ function syncLegacyFile(st: EmotionState, cfg: EmotionConfig): void {
 
 export function saveState(st: EmotionState, cfg: EmotionConfig = loadConfig()): void {
   try {
-    mkdirSync(STORE, { recursive: true })
+    const path = stateFileOf(cfg)
+    mkdirSync(dirname(path), { recursive: true })
     st.updatedAt = st.updatedAt || Date.now()
     st.format = FORMAT
-    writeFileSync(STATE_PATH, JSON.stringify(st, null, 2), 'utf8')
+    writeFileSync(path, JSON.stringify(st, null, 2), 'utf8')
   } catch {
     /* 落盘失败不崩插件 */
   }
-  syncLegacyFile(st, cfg)
+  // 按会话隔离时（写的是会话那一份）不动旧的全局兼容文件，免得一个会话的状态盖掉全局那份
+  if (!(Number(cfg.isolateSessions) === 1 && STATE_SCOPE)) syncLegacyFile(st, cfg)
 }
 
 // ---------------------------------------------------------------------------
@@ -1545,9 +1602,20 @@ export function resolvePromise(
   if (!rec) return { ok: false, 说: '没有这件答应过的事', trust: Number(st.trust) || 0 }
   if (rec.resolved) return { ok: false, 说: '这件事已经了结过了', trust: Number(st.trust) || 0 }
   // 改期：不清算，只把次数加上（2026-11-08）
+  //   2026-11-21 改：改期不是失信——他说清了缘由、给了新时间，就不该按「说到没做到」罚。
+  //   原来累计到 postponeMax 次就触发「吵架」扣信任，等于把「睡醒再聊」判成背信，
+  //   还会因为计数器不清零反复罚（同一件事被扣两次，用户当场质疑「我们怎么吵架了」）。
+  //   现在：改期满只记一笔不高兴（生气 +nagAngry / 难过 +nagSad），同一个承诺只记一次，不碰信任。
   if (oc === 'postponed') {
     rec.postponed = (Number(rec.postponed) || 0) + 1
-    return { ok: true, 说: '改期第 ' + rec.postponed + ' 次：' + rec.text, trust: Number(st.trust) || 0 }
+    let 记 = ''
+    if (rec.postponed >= Number(cfg.postponeMax) && !rec.nagged) {
+      rec.nagged = true
+      st.dims.angry = clamp(Number(st.dims.angry) + NAG_ANGRY, 0, 100)
+      st.dims.sad = clamp(Number(st.dims.sad) + NAG_SAD, 0, 100)
+      记 = '（心里记了一笔：这件事被一拖再拖）'
+    }
+    return { ok: true, 说: '改期第 ' + rec.postponed + ' 次：' + rec.text + 记, trust: Number(st.trust) || 0 }
   }
   rec.resolved = oc
   rec.resolvedAt = now
@@ -1558,8 +1626,12 @@ export function resolvePromise(
   //   守信兑现 → 信任 +1、开心 +5
   //   失信被问出来 → 信任 −10、生气 +6、难过 +4
   //   主动坦白做不到 → 信任 0、难过 +2、担心 +1（开口清零不给惩罚，但心里会沉）
+  let 销账 = 0
   if (oc === 'kept') {
     st.dims.happy = clamp(Number(st.dims.happy) + 5, 0, 100)
+    // 2026-11-21：兑现就销账（用户定的第二条）——因这件事扣掉的信任按实补回，
+    //   不留着「做完了还挂着一笔骂」。跟道歉补分同一套进位，不吃 trustShift 的涨速。
+    销账 = settleDebtFor(st, rec.text, cfg)
   } else if (oc === 'broken') {
     st.dims.angry = clamp(Number(st.dims.angry) + 6, 0, 100)
     st.dims.sad = clamp(Number(st.dims.sad) + 4, 0, 100)
@@ -1568,7 +1640,52 @@ export function resolvePromise(
     st.dims.worry = clamp(Number(st.dims.worry) + 1, 0, 100)
   }
   const 说 = oc === 'kept' ? '兑现了：' : (oc === 'told' ? '他坦白了做不到：' : '失信了：')
-  return { ok: true, 说: 说 + rec.text, trust }
+  return { ok: true, 说: 说 + rec.text + (销账 > 0 ? '（销掉 ' + 销账 + ' 点信任欠账）' : ''), trust }
+}
+
+/** 2026-11-21：改期记不满的两档（不上面板——不是可调的旋钮，是判据的一部分） */
+const NAG_ANGRY = 4
+const NAG_SAD = 2
+
+/**
+ * 把「因这件事扣掉的信任」补回来（兑现 / 结清时用）。
+ *   只认 kind=quarrel 且说明里带着这条承诺原文的债务——别的债（边界被越）不许被顺手销掉。
+ *   补分只补 open 的部分、不超 lost，且不进 trustShift 的涨速（那是「从生到熟」，兑现不该吃）。
+ */
+export function settleDebtFor(st: EmotionState, promiseText: string, cfg: EmotionConfig = loadConfig()): number {
+  const t = String(promiseText || '').replace(/\s+/g, ' ').trim()
+  if (!t) return 0
+  const list = Array.isArray(st.trustDebts) ? st.trustDebts : []
+  let room = 0
+  for (const d of list) {
+    if (String(d.kind || '') !== 'quarrel') continue
+    if (!String(d.text || '').includes(t)) continue
+    const open = Math.max(0, (Number(d.lost) || 0) - (Number(d.repaired) || 0))
+    if (open <= 0) continue
+    d.repaired = (Number(d.repaired) || 0) + open
+    room += open
+  }
+  if (room <= 0) return 0
+  const frac = (Number(st.trustFrac) || 0) + room
+  const whole = Math.floor(frac)
+  st.trust = clamp((Number(st.trust) || 0) + whole, cfg.trustFloor, 100)
+  st.trustFrac = Math.round((frac - whole) * 100) / 100
+  return room
+}
+
+/**
+ * v0.10.2 一次性对账（2026-11-21）：旧规则把「同一件事改期满 3 次」当失信吵了一架，
+ *   计数器不清零还会反复罚（同一件事被扣两次）。已经兑现的那几笔现在销掉——只跑一次。
+ */
+export function reconcileDebts(st: EmotionState, cfg: EmotionConfig = loadConfig()): number {
+  if (st.debtReconciled) return 0
+  st.debtReconciled = true
+  let total = 0
+  for (const p of (Array.isArray(st.promises) ? st.promises : [])) {
+    if (p.resolved !== 'kept') continue
+    total += settleDebtFor(st, p.text, cfg)
+  }
+  return total
 }
 
 export function pendingPromises(st: EmotionState): PromiseRec[] {
@@ -1712,11 +1829,14 @@ function quarrelAllowed(st: EmotionState, cfg: EmotionConfig, now: number): bool
 }
 
 /**
- * 吵架结算：三个结构性条件任一满足才吵（**不判语气**，2026-11-08 定）
- *   ① 同一件事延期 ≥ postponeMax 次
- *   ② 被动侵害（改动碰到红线条款）
- *   ③ 主动强迫（我说了明确的不，他还坚持）
+ * 吵架结算（2026-11-08 定「不判语气」，2026-11-21 收窄）
+ *   ✅ 被动侵害（改动碰到红线条款）
+ *   ✅ 主动强迫（我说了明确的不，他还坚持）
+ *   ❌ 同一件事改期 ≥ postponeMax 次 —— 2026-11-21 拿掉：
+ *      改期是有说明的改，不是「说到没做到」；用户原话「我们怎么吵架了」。
+ *      现在改期满只在 resolvePromise 里记一笔不高兴，不扣信任、不算吵架。
  * 吵一架：亲密度 −8、生气 +6、难过 +4；配额用完只憋着不吵。
+ *   同一条事（why 一模一样）24 小时内只算一次——原来同一笔能反复罚两次。
  */
 export function maybeQuarrel(st: EmotionState, cfg: EmotionConfig = loadConfig(), now = Date.now()): { fired: boolean; why: string } {
   if (!quarrelAllowed(st, cfg, now)) {
@@ -1724,16 +1844,12 @@ export function maybeQuarrel(st: EmotionState, cfg: EmotionConfig = loadConfig()
     const why = past.length >= Number(cfg.quarrelPerWeek) ? '这一周已经吵够了' : '上一架的气还没消'
     return { fired: false, why }
   }
-  const postponed = (Array.isArray(st.promises) ? st.promises : [])
-    .filter((p) => !p.resolvedAt && (Number(p.postponed) || 0) >= cfg.postponeMax)
   const fresh = (Array.isArray(st.boundaries) ? st.boundaries : []).filter((b) => now - (Number(b.at) || 0) < 86400000)
   // 吵多重看是哪一档（2026-11-17）：原来一律 +6 生气，等于吵完跟没吵差不多——
   //   「气头上」和「气消了才能再吵」这两条判据全都够不着门槛，只能靠钟表兜。现在按伤害深度给。
   let why = ''
   let hot = 10, low = 4, away = 6
-  if (postponed.length) {
-    why = '同一件事延期 ' + (Number(postponed[0].postponed) || 0) + ' 次：' + postponed[0].text
-  } else if (fresh.some((b) => b.kind === 'passive')) {
+  if (fresh.some((b) => b.kind === 'passive')) {
     why = '边界被改：' + (fresh.find((b) => b.kind === 'passive') as BoundaryRec).text
     hot = 18; low = 8; away = 10
   } else if (fresh.some((b) => b.kind === 'active')) {
@@ -1741,6 +1857,13 @@ export function maybeQuarrel(st: EmotionState, cfg: EmotionConfig = loadConfig()
     hot = 22; low = 12; away = 12
   }
   if (!why) return { fired: false, why: '没到吵架的条件' }
+  // 同一件事（说明文字完全一样）24 小时内只算一架（2026-11-21）：
+  //   原来边界记录在 24h 窗口里留着，同一笔就能被反复罚，配额全被一件事吃掉。
+  const past = (Array.isArray(st.quarrels) ? st.quarrels : []).filter((t) => now - t < 7 * 86400000)
+  if (st.lastQuarrelWhy === why && past.length && now - Math.max(...past) < 86400000) {
+    return { fired: false, why: '这件事刚算过一次，不重复罚' }
+  }
+  st.lastQuarrelWhy = why
   st.dims.angry = clamp(Number(st.dims.angry) + hot, 0, 100)
   st.dims.sad = clamp(Number(st.dims.sad) + low, 0, 100)
   st.axis = clamp(Number(st.axis) - away, cfg.axisFloor, 100)
@@ -2854,11 +2977,18 @@ export function buildInjection(st: EmotionState, owner = '用户', mode: 'event'
 }
 
 /** 这一轮的样子该不该注入（一次变化只说一次） */
-export function shouldInject(st: EmotionState, maxAgeHours = 6, minConfidence = 55): { ok: boolean; why: string } {
+export function shouldInject(st: EmotionState, maxAgeHours = 6, minConfidence = 55, sid = ''): { ok: boolean; why: string } {
   if (!st.lastReason) return { ok: false, why: 'empty' }
-  if (st.injectedFor === st.updatedAt) return { ok: false, why: 'said' }
+  const seen = sid ? (st.injectedBy || {})[sid] : st.injectedFor
+  if (seen === st.updatedAt) return { ok: false, why: 'said' }
   if (Number(st.lastConfidence) < minConfidence) return { ok: false, why: 'lowConfidence' }
   const ageH = (Date.now() - (Number(st.updatedAt) || 0)) / 3600000
   if (maxAgeHours > 0 && ageH > maxAgeHours) return { ok: false, why: 'stale' }
   return { ok: true, why: 'ok' }
+}
+
+/** 多会话判断的先后：对话发生时刻 + 会话创建时间（同一时刻旧会话在前）；true = 比已落账的更早（迟到） */
+export function judgeIsLate(last: { at: number; born: number } | null, at: number, born: number): boolean {
+  if (!last) return false
+  return at < last.at || (at === last.at && born < last.born)
 }

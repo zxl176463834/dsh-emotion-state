@@ -1,5 +1,66 @@
 # 更新记录
 
+## 0.10.8 — 多会话：按会话记账 + 按时刻合并 + 指定会话保证流程 + 承诺漏记修稳 + 按会话隔离开关（2027-01-02）
+
+### 改了什么（同步自用版 0.10.6 / 0.10.7）
+
+- 面板：「走势（最近 N 轮）」「最近的变化」挪到「组合」下面。
+- `src/state.ts`：新增 `injectedBy`（按会话记谁读过这次变化）、`judgedAt`（按会话去重）、`lastJudgeKey`（上次落账的判断键：对话时刻 + 会话创建时间）、`judgeIsLate`；`shouldInject` 多第四个参数 sid。
+- `src/index.ts`：判断按「对话发生那一刻 + 会话创建时间」排序合并、迟到旧结果丢弃；同一消息去重按会话记；注入记账按会话写。新增 `ensureTarget`——指定/专用会话不在线先恢复（`sessionController.resolveAgent`，退 `ctx.agents.resume`），恢复不起来新建一个接上并换字段；启动检查一次指定会话。新增 `sayWithRetry`——投递报错每 10 秒重试、最多 3 次，不成丢+日志。投不进去不再回退当前会话（fail-closed）。
+- `src/judge.ts`：promise 规则补一条——理由里写了「记下了/答应了」就必须填 promise，promise 为 null 就是漏记；导出 `sysPrompt` 供自检。
+- 还带上了自用版里一直没同步到这边的几笔：改期≠失信、兑现销信任欠账、同一件事 24 小时内不重复吵。
+
+### 新增：按会话隔离开关（对外版）
+
+- 设置页新增分组「多会话」→「按会话隔离」（配置项 `isolateSessions`）：
+  0 = 所有会话共用一份情绪（默认，跟以前一样）；1 = 每个会话各存一份情绪
+  （`~/.dsh/emotion/sessions/<会话id>.json`），各判各的、各注入各的。
+- 待机提醒、主动开口和设置页面板仍用全局那一份（`state.json`）。
+
+### 验证结果
+
+- esbuild 重建 lib；node --check lib/index.js、client.js 通过；
+  check.mjs 全过（新增 15 条：隔离 5 条 + 注入记账/排序/提示词/投递 10 条）；panel-check.mjs 全过。
+
+### 没做什么
+
+- 没推 Git。没改自用版。
+
+## 0.10.5 — 修：专用会话投递失败（2026-12-04）
+
+### 改了什么
+
+- 投递不再用 `sessionController.prompt`：这版宿主上它内部要 `signal.throwIfAborted()`，
+  不传 signal 就抛 `Cannot read properties of undefined (reading 'throwIfAborted')`，
+  结果两次主动开口都掉回当前会话，还每次白白新建一条空会话。
+- 改成 QQ 桥的做法：`agentOf(ctx, sid)`（`ctx.agents.get`，新建会话等挂载，最多等 3 次 ×0.7 秒）
+  + `agent.followup` 投递。目标会话不在线时退回当前会话，但**不再清掉记录**（下次再试，不重建会话）。
+
+### 验证结果
+
+- esbuild 重建 lib；node --check 通过；check.mjs + panel-check.mjs 全过。
+
+### 没做什么
+
+- judge 判定未动。
+
+## 0.10.4 — 主动消息落点改成下拉（2026-12-04）
+
+### 改了什么
+
+- 面板「主动消息发到哪」从三个 chip + 按需出现的下拉，改成**一个下拉**（照 QQ 桥 `会话选` 的写法）：
+  固定组（当前会话 / 专用会话自动新建）+ 会话组（标题 · id 短 8 位 · 关着），选中即保存。
+- 后端 `/mo-emotion/sessions` 改用 `listSessionsForPicker`：活着的会话排在前面，磁盘历史标「关着」，
+  已归档的跳过，排序照 QQ 桥（活着优先 → 有标题优先 → 时间新优先）。
+
+### 验证结果
+
+- esbuild 重建 lib；node --check 三份通过；check.mjs（6 路由 + 新断言）与 panel-check.mjs（卡片断言）全过。
+
+### 没做什么
+
+- judge 判定未动。
+
 ## 0.10.3 — 主动消息不再闯进正在聊的会话（2026-12-04）
 
 ### 新增

@@ -17,7 +17,7 @@ window.__ModuleLoader__.load({
     const React = require('react')
     const h = React.createElement
     /** 跟 package.json 的 version 手动对齐（用户要能在面板上看见跑的是哪一版） */
-    const VERSION = '0.10.3'
+    const VERSION = '0.10.8'
 
     // 兜底（服务端会带 dims / dimLabel 下来，正常用服务端的）
     const DIM_ORDER_FALLBACK = ['curious', 'happy', 'worry', 'sad', 'bored', 'spent', 'sour', 'angry', 'surprise', 'stress']
@@ -296,7 +296,7 @@ window.__ModuleLoader__.load({
         }
       }
 
-      // 主动消息的落点：清单 + 当前档位（会话列表只在打开面板 / 保存后拉，不跟着 5 秒轮询）
+      // 主动消息的落点：清单 + 当前档位（会话列表只在打开面板 / 保存后拉）
       const loadPing = async () => {
         try {
           const r = await fetch('/mo-emotion/sessions', { cache: 'no-store' })
@@ -316,7 +316,6 @@ window.__ModuleLoader__.load({
         }).then((r) => r.json()).then((j) => {
           if (j && j.ok) setPing((cur) => Object.assign({}, cur || {}, { mode: j.mode, sessionId: j.sessionId, ownSessionId: j.ownSessionId }))
         }).catch(() => {})
-        // 档位改完把清单也刷一下（可能刚新建过专用会话）
         setTimeout(loadPing, 300)
       }
 
@@ -474,6 +473,7 @@ window.__ModuleLoader__.load({
 
       const pingMode = ping && typeof ping.mode === 'number' ? ping.mode : (cfg ? Math.round(Number(cfg.pingTarget) || 0) : 2)
       const pingSessions = ping && Array.isArray(ping.sessions) ? ping.sessions : []
+      const pingValue = pingMode === 0 ? 'c' : pingMode === 2 ? 'o' : ((ping && ping.sessionId) ? 's:' + ping.sessionId : 's:')
       const pingTitle = (sid) => {
         const s = pingSessions.find((x) => x.id === sid)
         return s && s.title ? s.title : '未命名'
@@ -594,6 +594,38 @@ window.__ModuleLoader__.load({
           h('div', { className: 'moe-combos' }, ...combos.map(comboCard)),
         ),
 
+        // 5.5 走势（2026-11-09 加；2027-01-01 用户要它上移到组合下面：只知道当下多少，看不出这几天往哪走）
+        h('div', { className: 'moe-sec' },
+          h('div', { className: 'moe-sec-title' }, '走势（最近 ' + trendRows.length + ' 轮）'),
+          trendRows.length >= 2
+            ? h('div', {},
+                h('svg', { className: 'moe-trend', viewBox: '0 0 100 100', preserveAspectRatio: 'none' },
+                  ...TREND_KEYS.map((k) => h('polyline', {
+                    key: k, fill: 'none', stroke: DIM_TONE[k] || '#888', strokeWidth: 1.4,
+                    vectorEffect: 'non-scaling-stroke', points: trendPoints(k),
+                  }))),
+                h('div', { className: 'moe-legend' },
+                  ...TREND_KEYS.map((k) => h('span', { key: k, style: { display: 'flex', alignItems: 'center', gap: 4 } },
+                    h('i', { style: { width: 8, height: 8, borderRadius: 2, background: DIM_TONE[k] || '#888', display: 'inline-block' } }),
+                    label[k] || k)),
+                ),
+              )
+            : h('div', { className: 'moe-empty' }, '还不够两轮，画不出走势'),
+        ),
+
+        // 5.6 轨迹（2027-01-01 跟着走势一起上移）
+        h('div', { className: 'moe-sec' },
+          h('div', { className: 'moe-sec-title' }, '最近的变化'),
+          timeline.length
+            ? timeline.map((r, i) => h('div', { className: 'moe-row', key: i },
+                h('div', { className: 'moe-row-t' }, fmtTime(r.at)),
+                h('div', { className: 'moe-row-d', style: { color: r.delta > 0 ? '#63d7d0' : r.delta < 0 ? '#e0805f' : 'inherit' } },
+                  (r.delta > 0 ? '+' : '') + r.delta),
+                h('div', { className: 'moe-row-r', title: r.reason || '' }, r.reason || '（没记理由）'),
+              ))
+            : h('div', { className: 'moe-empty' }, '还没有记录'),
+        ),
+
         // 6. 他答应过的事（监督只认这个）
         h('div', { className: 'moe-sec' },
           h('div', { className: 'moe-sec-title' }, '他明确答应过的事'),
@@ -667,7 +699,7 @@ window.__ModuleLoader__.load({
             : h('div', { className: 'moe-empty' }, '这一轮还没注入（可信度不够，或者还没聊完一轮）'),
         ),
 
-        // 8. 主动消息发到哪（2026-12-04 用户反馈：别闯进正在聊的会话）
+        // 8. 主动消息发到哪（2026-12-04 用户：别闯进正在聊的会话；下拉照 QQ 桥的样子）
         h('div', { className: 'moe-sec' },
           h('div', { className: 'moe-sec-head' },
             h('div', { className: 'moe-sec-title' }, '主动消息发到哪'),
@@ -676,39 +708,35 @@ window.__ModuleLoader__.load({
           ),
           h('div', { className: 'moe-empty', style: { fontStyle: 'normal', fontSize: 11 } },
             '闲时我自己开口的那句话。默认发到一条专用会话，不打断你正在聊的内容。'),
-          h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' } },
-            ...[
-              { m: 0, t: '当前会话' },
-              { m: 1, t: '指定会话' },
-              { m: 2, t: '专用会话' },
-            ].map((o) => h('button', {
-              key: 'pm' + o.m,
-              className: 'moe-chip' + (pingMode === o.m ? ' on' : ''),
-              onClick: () => savePing(o.m, o.m === 1 ? ((ping && ping.sessionId) || '') : undefined),
-            }, o.t)),
-            pingMode === 1
-              ? h('select', {
-                  className: 'moe-select',
-                  value: (ping && ping.sessionId) || '',
-                  onChange: (e) => savePing(1, e.target.value),
-                },
-                h('option', { value: '' }, '（选一条会话）'),
-                ...pingSessions.map((s) => h('option', { key: s.id, value: s.id },
-                  (s.title || '未命名') + ' · ' + String(s.id).slice(-8))))
-              : null,
-            pingMode === 2
-              ? h('span', { style: { fontSize: 11, color: 'var(--dsw-alias-label-secondary)' } },
-                  (ping && ping.ownSessionId)
-                    ? '在用「' + pingTitle(ping.ownSessionId) + '」'
-                    : '还没建，下次我开口时自动新建一条')
-              : null,
-            pingMode === 2 && ping && ping.ownSessionId
-              ? h('button', { className: 'moe-chip', onClick: () => savePing(2, undefined, true) }, '换一条')
-              : null,
+          h('select', {
+            className: 'moe-select',
+            style: { width: '100%', maxWidth: 460 },
+            value: pingValue,
+            onChange: (e) => {
+              const v = e.target.value
+              if (v === 'c') return savePing(0)
+              if (v === 'o') return savePing(2)
+              if (v.indexOf('s:') === 0) return savePing(1, v.slice(2))
+            },
+          },
+            h('optgroup', { label: '固定' },
+              h('option', { value: 'c' }, '当前会话（跟着正在聊的走）'),
+              h('option', { value: 'o' }, '专用会话（自动新建一条，推荐）')),
+            h('optgroup', { label: '发到指定会话' },
+              pingSessions.length
+                ? [h('option', { key: 'pick-none', value: 's:' }, '（选一条会话）')].concat(
+                    pingSessions.map((s) => h('option', { key: s.id, value: 's:' + s.id },
+                      (s.title || '…' + String(s.id).slice(-8)) + ' · ' + String(s.id).slice(-8) + (s.alive === false ? ' · 关着' : ''))))
+                : [h('option', { key: 'pick-none', value: 's:' }, '（读不到会话清单）')]),
           ),
           pingMode === 1 && !(ping && ping.sessionId)
-            ? h('div', { className: 'moe-empty', style: { fontStyle: 'normal', fontSize: 11 } },
-                '还没选会话，现在会先发到当前会话；选完就固定发过去。')
+            ? h('div', { className: 'moe-empty', style: { fontStyle: 'normal', fontSize: 11 } }, '还没选会话，现在会先发到当前会话；选完就固定发过去。')
+            : null,
+          pingMode === 2
+            ? h('div', { style: { display: 'flex', gap: 8, alignItems: 'center', marginTop: 4, flexWrap: 'wrap' } },
+                h('span', { style: { fontSize: 11, color: 'var(--dsw-alias-label-secondary)' } },
+                  (ping && ping.ownSessionId) ? '在用「' + pingTitle(ping.ownSessionId) + '」' : '还没建，下次我开口时自动新建一条'),
+                (ping && ping.ownSessionId) ? h('button', { className: 'moe-chip', onClick: () => savePing(2, undefined, true) }, '换一条') : null)
             : null,
         ),
 
@@ -716,38 +744,6 @@ window.__ModuleLoader__.load({
         h('div', { className: 'moe-sec' },
           h('div', { className: 'moe-sec-title' }, '数值（改完立刻生效，不用保存）'),
           h('div', { className: 'moe-cfg' }, ...settingsGroups),
-        ),
-
-        // 8.5 走势（2026-11-09 加：只知道当下多少，看不出这几天往哪走）
-        h('div', { className: 'moe-sec' },
-          h('div', { className: 'moe-sec-title' }, '走势（最近 ' + trendRows.length + ' 轮）'),
-          trendRows.length >= 2
-            ? h('div', {},
-                h('svg', { className: 'moe-trend', viewBox: '0 0 100 100', preserveAspectRatio: 'none' },
-                  ...TREND_KEYS.map((k) => h('polyline', {
-                    key: k, fill: 'none', stroke: DIM_TONE[k] || '#888', strokeWidth: 1.4,
-                    vectorEffect: 'non-scaling-stroke', points: trendPoints(k),
-                  }))),
-                h('div', { className: 'moe-legend' },
-                  ...TREND_KEYS.map((k) => h('span', { key: k, style: { display: 'flex', alignItems: 'center', gap: 4 } },
-                    h('i', { style: { width: 8, height: 8, borderRadius: 2, background: DIM_TONE[k] || '#888', display: 'inline-block' } }),
-                    label[k] || k)),
-                ),
-              )
-            : h('div', { className: 'moe-empty' }, '还不够两轮，画不出走势'),
-        ),
-
-        // 9. 轨迹
-        h('div', { className: 'moe-sec' },
-          h('div', { className: 'moe-sec-title' }, '最近的变化'),
-          timeline.length
-            ? timeline.map((r, i) => h('div', { className: 'moe-row', key: i },
-                h('div', { className: 'moe-row-t' }, fmtTime(r.at)),
-                h('div', { className: 'moe-row-d', style: { color: r.delta > 0 ? '#63d7d0' : r.delta < 0 ? '#e0805f' : 'inherit' } },
-                  (r.delta > 0 ? '+' : '') + r.delta),
-                h('div', { className: 'moe-row-r', title: r.reason || '' }, r.reason || '（没记理由）'),
-              ))
-            : h('div', { className: 'moe-empty' }, '还没有记录'),
         ),
 
       )
